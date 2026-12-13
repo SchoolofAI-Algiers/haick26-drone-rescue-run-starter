@@ -1,0 +1,30 @@
+# Files git must not track
+ 
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+ 
+# Virtual environments (each person has their own)
+.venv/
+venv/
+ 
+# Editors and system files
+.idea/
+.vscode/
+.DS_Store
+.ipynb_checkpoints/
+ 
+# Large generated files (models, results)
+outputs/
+results/
+runs/
+checkpoints/
+baselines/
+*.pt
+*.zip
+
+logs

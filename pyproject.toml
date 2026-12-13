@@ -1,0 +1,28 @@
+# Makes the project installable (pip install -e .) so that
+# "import rescue_run" works from any folder, including the tests.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rescue-run"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    "imageio-ffmpeg>=0.5",
+    "gymnasium>=0.29",
+    "stable-baselines3>=2.3",
+    "pandas>=2.0",
+    "pyyaml>=6.0",
+]
+ 
+# Only the rescue_run package is part of the project
+[tool.setuptools.packages.find]
+include = ["rescue_run*"]
+ 
+# Where pytest looks for tests
+[tool.pytest.ini_options]
+testpaths = ["tests"]

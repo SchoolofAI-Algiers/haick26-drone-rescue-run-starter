@@ -1,0 +1,11 @@
+{
+  "description": "Local validation seeds for HAICK26 Drone Rescue Run",
+  "scenarios": [
+    {"seed": 101, "difficulty": "easy"},
+    {"seed": 102, "difficulty": "easy"},
+    {"seed": 201, "difficulty": "medium"},
+    {"seed": 202, "difficulty": "medium"},
+    {"seed": 301, "difficulty": "hard"},
+    {"seed": 302, "difficulty": "hard"}
+  ]
+}
