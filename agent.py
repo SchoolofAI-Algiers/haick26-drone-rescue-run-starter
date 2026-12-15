@@ -22,7 +22,8 @@ class Agent:
     ranking candidates by Euclidean distance divided by task priority.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, config: dict[str, Any]) -> None:
+        self.config = config
         self.submission_dir = Path(__file__).resolve().parent
         # Example: load optional weights packaged alongside agent.py in your .zip
         # weights_path = self.submission_dir / "model_weights.pt"
