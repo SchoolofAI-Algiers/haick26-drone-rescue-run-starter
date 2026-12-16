@@ -48,7 +48,7 @@ reward:
   abort_penalty: 0.0
 
 scoring:
-  weights: [0.40, 0.30, 0.20, 0.10, 0.0]
+  weights: [0.40, 0.25, 0.15, 0.10, 0.10]
   fail_gap: 0.25
 
 evaluation:
