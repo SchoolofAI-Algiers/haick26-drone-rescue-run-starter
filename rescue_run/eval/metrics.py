@@ -10,31 +10,43 @@ from rescue_run.eval.records import SoftMetrics, TaskSpec, TrajectorySample
 
 
 def integrate_task_urgency(task: TaskSpec, end_time: float) -> float:
-    """Compute exact piecewise integral of capped linear tension over [t_0i, end_time].
+    """Integrate capped task tension from mission start until service/end.
 
-    Uses:
-        tau_i(t) = min(tau_max, tau_i0 + rho_i * max(0, t - t_0i))
-    splitting at delta_cap = (tau_max - tau_i0) / rho_i when rho_i > 0.
+    Tasks are available from time zero. ``activation_time`` marks only the
+    onset of escalation; it does not postpone task availability or the
+    accumulation of initial tension.
+
+    T(t) = min(max_tension, initial_tension + escalation_rate *
+               max(0, t - activation_time))
     """
-    if end_time <= task.activation_time:
-        return 0.0
-
-    elapsed = float(end_time) - float(task.activation_time)
-    tau_0 = float(task.initial_tension)
+    theta = max(0.0, float(end_time))
+    tau_0 = min(float(task.initial_tension), float(task.max_tension))
     rho = float(task.escalation_rate)
     tau_max = float(task.max_tension)
+    activation = float(task.activation_time)
+
+    # Initial tension accumulates from mission start, including before
+    # escalation activation.
+    pre_activation_duration = min(theta, activation)
+    total = tau_0 * pre_activation_duration
+
+    active_duration = max(0.0, theta - activation)
+    if active_duration <= 0.0:
+        return float(total)
 
     if rho <= 0.0 or tau_0 >= tau_max:
-        return min(tau_max, tau_0) * elapsed
+        return float(total + tau_0 * active_duration)
 
-    delta_cap = (tau_max - tau_0) / rho
-    linear_duration = min(elapsed, delta_cap)
-    capped_duration = max(0.0, elapsed - delta_cap)
+    time_to_cap = (tau_max - tau_0) / rho
+    linear_duration = min(active_duration, time_to_cap)
+    capped_duration = max(0.0, active_duration - time_to_cap)
 
-    linear_area = tau_0 * linear_duration + 0.5 * rho * (linear_duration * linear_duration)
+    linear_area = (
+        tau_0 * linear_duration
+        + 0.5 * rho * linear_duration * linear_duration
+    )
     capped_area = tau_max * capped_duration
-    return float(linear_area + capped_area)
-
+    return float(total + linear_area + capped_area)
 
 def compute_trajectory_lengths(
     trajectory: Sequence[TrajectorySample],
@@ -67,7 +79,7 @@ def compute_soft_metrics(
     mandatory_tasks = [t for t in tasks if t.mandatory]
     if mandatory_tasks and all(t.task_id in delivery_by_id for t in mandatory_tasks):
         responses = [
-            delivery_by_id[t.task_id].time - t.activation_time
+            delivery_by_id[t.task_id].time
             for t in mandatory_tasks
         ]
         mandatory_max_response: float | None = float(max(responses))

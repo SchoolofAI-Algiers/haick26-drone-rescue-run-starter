@@ -182,13 +182,30 @@ class EvaluationResult:
     soft_metrics: SoftMetrics
     discrepancies: tuple[str, ...] = ()
 
+def _point_from_raw(raw: Any, nested_key: str | None = None) -> Point2D:
+    """Parse a Point2D from {'x': ..., 'y': ...}, a nested sub-dict, or [x, y]."""
+    if nested_key and isinstance(raw, Mapping) and nested_key in raw:
+        raw = raw[nested_key]
+    if isinstance(raw, Mapping):
+        return Point2D(float(raw["x"]), float(raw["y"]))
+    return Point2D(float(raw[0]), float(raw[1]))
+
+
+def _xy_from_mapping_or_sequence(raw: Any) -> tuple[float, float]:
+    """Read 2D coordinates from either {x, y} or [x, y]."""
+    if isinstance(raw, Mapping):
+        return float(raw["x"]), float(raw["y"])
+    if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+        return float(raw[0]), float(raw[1])
+    raise ValueError(f"Unsupported coordinate representation: {raw!r}")
+
 
 def _world_from_mapping(raw: Mapping[str, Any]) -> WorldMap:
-    """Reconstruct a WorldMap from a serialized telemetry dictionary."""
+    """Reconstruct a WorldMap from supported telemetry formats."""
     delivery_points = tuple(
         DeliveryPoint(
             id=int(dp["id"]),
-            position=Point2D(float(dp["position"]["x"]), float(dp["position"]["y"])),
+            position=Point2D(*_xy_from_mapping_or_sequence(dp.get("position", dp))),
             radius=float(dp["radius"]),
         )
         for dp in raw["delivery_points"]
@@ -196,7 +213,7 @@ def _world_from_mapping(raw: Mapping[str, Any]) -> WorldMap:
     obstacles = tuple(
         Obstacle(
             id=int(obs["id"]),
-            center=Point2D(float(obs["center"]["x"]), float(obs["center"]["y"])),
+            center=Point2D(*_xy_from_mapping_or_sequence(obs.get("center", obs))),
             width=float(obs["width"]),
             length=float(obs["length"]),
             height=float(obs["height"]),
@@ -212,7 +229,7 @@ def _world_from_mapping(raw: Mapping[str, Any]) -> WorldMap:
         max_altitude=float(raw["max_altitude"]),
         seed=int(raw["seed"]),
         difficulty=str(raw["difficulty"]),
-        start=Point2D(float(raw["start"]["x"]), float(raw["start"]["y"])),
+        start=Point2D(*_xy_from_mapping_or_sequence(raw["start"])),
         delivery_points=delivery_points,
         obstacles=obstacles,
     )
@@ -246,7 +263,8 @@ def episode_record_from_info(info: Mapping[str, Any]) -> EpisodeRecord:
     """
     raw_world = info["world"]
     world = raw_world if isinstance(raw_world, WorldMap) else _world_from_mapping(raw_world)
-    config = _config_from_snapshot(info.get("configuration_snapshot"))
+    config_snapshot = info.get("configuration_snapshot") or info.get("config")
+    config = _config_from_snapshot(config_snapshot)
 
     point_by_id = {pt.id: pt for pt in world.delivery_points}
     raw_tasks = info.get("initial_tasks")
@@ -296,12 +314,16 @@ def episode_record_from_info(info: Mapping[str, Any]) -> EpisodeRecord:
         for sample in info["trajectory"]
     )
 
+    summary = info.get("summary") or {}
+    reported_status = info.get("status") if info.get("status") is not None else summary.get("status")
+    reported_feasible = info.get("feasible") if info.get("feasible") is not None else summary.get("feasible")
+
     return EpisodeRecord(
         world=world,
         config=config,
         tasks=tasks,
         trajectory=trajectory,
-        reported_status=info.get("status"),
-        reported_feasible=info.get("feasible"),
+        reported_status=reported_status,
+        reported_feasible=reported_feasible,
         events=tuple(info.get("events", ()) or ()),
     )

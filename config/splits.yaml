@@ -1,0 +1,16 @@
+# Deterministic public seed splits for HAICK26 Rescue Run.
+#
+# A seed is passed to Environment.reset(seed=...) and is also the map seed.
+# Ranges are disjoint, so a map can never be in both train and val.
+# The hidden test seeds won't be listed here.
+version: 1
+
+train:                         # balanced training pool: 25 maps per difficulty
+  easy:   {start: 1000, count: 25}
+  medium: {start: 2000, count: 25}
+  hard:   {start: 3000, count: 25}
+
+val:                           # fixed held-out benchmark: 10 maps per difficulty
+  easy:   {start: 9000, count: 10}
+  medium: {start: 9100, count: 10}
+  hard:   {start: 9200, count: 10}

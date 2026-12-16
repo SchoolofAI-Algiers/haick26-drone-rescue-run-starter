@@ -163,7 +163,12 @@ class Environment:
         initial_heading: float = 0.0,
         cruise_altitude: float | None = None,
         reward_config: RewardConfig | None = None,
+        action_mode: str = "mission",
     ) -> None:
+        if action_mode not in {"mission", "direct_control"}:
+            raise ValueError("action_mode must be 'mission' or 'direct_control'.")
+        self.action_mode = action_mode
+        self._direct_control_command: np.ndarray | None = None
         self.config = config if config is not None else SimulationConfig()
         if not isinstance(self.config, SimulationConfig):
             raise TypeError("config must be a SimulationConfig instance.")
@@ -304,6 +309,7 @@ class Environment:
             mandatory = point.id in mandatory_ids
             initial_tension = float(self._rng.uniform(*cfg.initial_tension_range))
             escalation_rate = float(self._rng.uniform(*cfg.escalation_rate_range))
+            activation_time = float(self._rng.uniform(*cfg.activation_time_range))
             task = DeliveryTask(
                 task_id=point.id,
                 delivery_point_id=point.id,
@@ -312,7 +318,7 @@ class Environment:
                 initial_tension=initial_tension,
                 escalation_rate=escalation_rate,
                 max_tension=cfg.max_tension,
-                activation_time=0.0,
+                activation_time=activation_time,
             )
             tasks[task.task_id] = task
         return tasks
@@ -331,6 +337,9 @@ class Environment:
             "drone": ("position[3]", "velocity[3]", "yaw", "battery", "health", "damage"),
             "sensors": ("lidar[num_rays] in metres",),
             "mission": ("elapsed_time", "remaining_time", "deliveries[]", "current_target"),
+            "delivery_task_fields": ("id", "position", "relative_position", "mandatory", "priority",
+                                    "initial_tension", "escalation_rate", "max_tension", "activation_time",
+                                    "tension", "status", "service_time"),
             "hidden_from_observation": ("obstacle_geometry", "world_seed", "evaluator_events"),
         }
 
@@ -363,6 +372,10 @@ class Environment:
                     ),
                     "mandatory": bool(task.mandatory),
                     "priority": int(task.priority),
+                    "initial_tension": float(task.initial_tension),
+                    "escalation_rate": float(task.escalation_rate),
+                    "max_tension": float(task.max_tension),
+                    "activation_time": float(task.activation_time),
                     "tension": float(task.tension_at(episode.elapsed_time)),
                     "status": task.status.value,
                     "service_time": task.service_time,
@@ -772,47 +785,45 @@ class Environment:
         }
         episode.trajectory.append(sample)
 
-    def _parse_action(self, action: Mapping[str, Any]) -> tuple[str, int | None]:
-        """Validate the mission-level action contract.
-
-        Supported forms are ``{"type": "select", "task_id": i}``,
-        ``{"type": "hold"}``, and ``{"type": "abort"}``. RETURN is
-        deliberately unsupported because the challenge rules specify no
-        return-to-base obligation.
-        """
+    def _parse_action(
+        self, action: Mapping[str, Any]
+    ) -> tuple[str, int | None, np.ndarray | None]:
         if not isinstance(action, Mapping):
-            raise TypeError("Mission action must be a mapping.")
+            raise TypeError("Action must be a mapping.")
         if "type" not in action:
-            raise ValueError("Mission action requires a 'type' field.")
+            raise ValueError("Action requires a 'type' field.")
         raw_type = action["type"]
         if not isinstance(raw_type, str):
-            raise TypeError("Mission action type must be a string.")
+            raise TypeError("Action type must be a string.")
         action_type = raw_type.strip().lower()
 
-        if action_type == "select":
-            if set(action) != {"type", "task_id"}:
-                raise ValueError("SELECT requires exactly 'type' and 'task_id'.")
+        if self.action_mode == "direct_control":
+            if action_type == "abort":
+                if set(action) != {"type"}:
+                    raise ValueError("ABORT accepts only the 'type' field.")
+                return "abort", None, None
+            if action_type != "control":
+                raise ValueError("direct_control mode requires action type 'control' (or 'abort').")
+            if set(action) != {"type", "task_id", "command"}:
+                raise ValueError("CONTROL requires 'type', 'task_id', and 'command'.")
             task_id = action["task_id"]
-            if isinstance(task_id, bool) or not isinstance(task_id, Integral):
-                raise TypeError("SELECT task_id must be an integer.")
-            task_id = int(task_id)
-            episode = self._episode_state()
-            if task_id not in episode.tasks:
-                raise ValueError(f"No delivery task with id {task_id} exists.")
-            task = episode.tasks[task_id]
-            if task.status is not TaskStatus.PENDING:
-                raise ValueError(f"Task {task_id} is not pending and cannot be selected.")
-            return "select", task_id
-
-        if action_type in {"hold", "abort"}:
-            if set(action) != {"type"}:
-                raise ValueError(f"{action_type.upper()} accepts only the 'type' field.")
-            return action_type, None
-
-        if action_type in {"return", "return_to_base"}:
-            raise ValueError("RETURN is not part of the HAICK26 mission rules; there is no return-to-base task.")
-
-        raise ValueError("Unsupported mission action. Use SELECT, HOLD or ABORT.")
+            if task_id is not None:
+                if isinstance(task_id, bool) or not isinstance(task_id, Integral):
+                    raise TypeError("CONTROL task_id must be an integer or None.")
+                task_id = int(task_id)
+                episode = self._episode_state()
+                if task_id not in episode.tasks:
+                    raise ValueError(f"No delivery task with id {task_id} exists.")
+                if episode.tasks[task_id].status is not TaskStatus.PENDING:
+                    task_id = None
+            command = action["command"]
+            if isinstance(command, (str, bytes)) or len(command) != 3:
+                raise ValueError("CONTROL 'command' must contain 3 values: [speed, turn, climb].")
+            values = [float(v) for v in command]
+            if not all(math.isfinite(v) for v in values):
+                raise ValueError("CONTROL 'command' values must be finite.")
+            clipped = np.clip(np.asarray(values, dtype=np.float32), -1.0, 1.0)
+            return "control", task_id, clipped
 
     def _record_event(self, event_type: str, **details: Any) -> None:
         episode = self._episode_state()
@@ -822,30 +833,49 @@ class Environment:
 
     @staticmethod
     def _integrated_task_tension(task: DeliveryTask, start: float, end: float) -> float:
-        """Exact integral of the task's capped linear tension over [start, end]."""
+        """Integrate capped tension over [start, end], including pre-activation baseline.
+
+        Tasks are available from mission time zero. ``activation_time`` only marks
+        when the linear escalation begins; initial tension accrues before then.
+        """
+        start = float(start)
+        end = float(end)
         if end <= start:
             return 0.0
-        a = max(float(start), task.activation_time)
-        b = max(a, float(end))
-        if b <= a:
-            return 0.0
 
+        initial = min(float(task.initial_tension), float(task.max_tension))
         rate = float(task.escalation_rate)
-        initial = float(task.initial_tension)
         cap = float(task.max_tension)
-        if rate <= 0.0 or initial >= cap:
-            return cap * (b - a) if initial >= cap else initial * (b - a)
+        activation = float(task.activation_time)
 
-        cap_time = task.activation_time + (cap - initial) / rate
-        linear_end = min(b, cap_time)
-        integral = 0.0
-        if linear_end > a:
-            da = a - task.activation_time
-            db = linear_end - task.activation_time
-            integral += initial * (linear_end - a)
-            integral += 0.5 * rate * (db * db - da * da)
-        if b > max(a, cap_time):
-            integral += cap * (b - max(a, cap_time))
+        # Before activation, tension is constant at the initial value.
+        pre_activation_duration = max(0.0, min(end, activation) - start)
+        integral = initial * pre_activation_duration
+
+        # After activation, tension grows linearly until it reaches the cap.
+        ramp_start = max(start, activation)
+        active_duration = max(0.0, end - ramp_start)
+        if active_duration <= 0.0:
+            return float(integral)
+
+        if rate <= 0.0 or initial >= cap:
+            return float(integral + initial * active_duration)
+
+        elapsed_start = max(0.0, ramp_start - activation)
+        elapsed_end = max(0.0, end - activation)
+        time_to_cap = (cap - initial) / rate
+
+        linear_start = min(elapsed_start, time_to_cap)
+        linear_end = min(elapsed_end, time_to_cap)
+        if linear_end > linear_start:
+            integral += (
+                initial * (linear_end - linear_start)
+                + 0.5 * rate * (linear_end**2 - linear_start**2)
+            )
+
+        capped_start = max(elapsed_start, time_to_cap)
+        capped_duration = max(0.0, elapsed_end - capped_start)
+        integral += cap * capped_duration
         return float(integral)
 
     def _advance_task_clock(self, start_time: float, end_time: float) -> float:
@@ -862,21 +892,26 @@ class Environment:
     def _movement_action(self) -> np.ndarray:
         """Get low-level motion command for the current mission target.
 
-        The shared waypoint controller is updated at every physics substep,
-        while the participant chooses a new task only once per agent step.
+        The active controller is updated at every physics substep. In direct
+        control mode it applies the participant command; otherwise it navigates
+        toward the participant-selected task.
         """
+        if self.action_mode == "direct_control" and self._direct_control_command is not None:
+            return self._direct_control_command.copy()
         episode = self._episode_state()
         state = episode.drone
         target_id = episode.current_target_id
-        if target_id is not None:
-            task = episode.tasks[target_id]
-            point = next(
-                point for point in episode.world.delivery_points
-                if point.id == task.delivery_point_id
-            )
+        if target_id is not None or getattr(self, "_direct_control_mode", False):
+            point = None
+            if target_id is not None:
+                task = episode.tasks[target_id]
+                point = next(
+                    point for point in episode.world.delivery_points
+                    if point.id == task.delivery_point_id
+                )
             return self._waypoint_controller.compute_action(
                 state,
-                point.position,
+                point.position if point is not None else None,
                 self._lidar_readings,
                 lidar_max_range=self._effective_lidar_range(episode),
             )
@@ -1163,7 +1198,7 @@ class Environment:
         if episode.terminated or episode.truncated:
             raise RuntimeError("Episode has ended; call reset() before step().")
 
-        action_type, task_id = self._parse_action(action)
+        action_type, task_id, control_cmd = self._parse_action(action)
         decision_record = {
             "decision_index": len(episode.decision_history),
             "time": float(episode.elapsed_time),
@@ -1177,8 +1212,14 @@ class Environment:
             self._finish_episode("ABORTED", terminated=True)
             reward = -self.reward_config.abort_penalty
             return self.observe(), float(reward), episode.terminated, episode.truncated, self._build_step_info([])
-
-        if action_type == "select":
+        
+        if action_type == "control":
+            self._direct_control_command = control_cmd
+            if episode.current_target_id != task_id:
+                episode.current_target_id = task_id
+                if task_id is not None:
+                    self._record_event("TARGET_SELECTED", task_id=task_id)
+        elif action_type == "select":
             if episode.current_target_id != task_id:
                 episode.current_target_id = task_id
                 self._record_event("TARGET_SELECTED", task_id=task_id)

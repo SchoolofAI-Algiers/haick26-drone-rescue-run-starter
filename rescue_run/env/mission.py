@@ -27,14 +27,17 @@ class MissionConfig:
 
     The default of two mandatory tasks is a challenge-design starting choice;
     it remains configurable for other scenario sizes and difficulty levels.
-    Tension ranges default to zero until the team calibrates their distributions.
+    The non-zero tension and activation-time defaults are provisional
+    challenge settings, not calibrated values. Revisit them after
+    collecting episodes with urgency enabled.
     """
 
     priority_min: int = 1
     priority_max: int = 5
     mandatory_task_count: int = 2
-    initial_tension_range: tuple[float, float] = (0.0, 0.0)
-    escalation_rate_range: tuple[float, float] = (0.0, 0.0)
+    initial_tension_range: tuple[float, float] = (0.0, 10.0)
+    escalation_rate_range: tuple[float, float] = (0.5, 1.5)
+    activation_time_range: tuple[float, float] = (5.0, 20.0)
     max_tension: float = 100.0
 
     def __post_init__(self) -> None:
@@ -57,6 +60,7 @@ class MissionConfig:
 
         self._validate_range("initial_tension_range", self.initial_tension_range)
         self._validate_range("escalation_rate_range", self.escalation_rate_range)
+        self._validate_range("activation_time_range", self.activation_time_range)
 
         if not math.isfinite(self.max_tension) or self.max_tension <= 0:
             raise ValueError("max_tension must be positive and finite.")
@@ -115,8 +119,8 @@ class DeliveryTask:
         if not isinstance(self.status, TaskStatus):
             self.status = TaskStatus(self.status)
         if self.service_time is not None:
-            if not math.isfinite(float(self.service_time)) or self.service_time < self.activation_time:
-                raise ValueError("service_time must be finite and no earlier than activation_time.")
+            if not math.isfinite(float(self.service_time)) or self.service_time < 0.0:
+                raise ValueError("service_time must be finite and non-negative.")
 
     @property
     def id(self) -> int:
@@ -140,8 +144,8 @@ class DeliveryTask:
     def mark_served(self, elapsed_time: float) -> None:
         """Mark this task served once; repeated service attempts are rejected."""
         now = float(elapsed_time)
-        if not math.isfinite(now) or now < self.activation_time:
-            raise ValueError("Service time must be finite and no earlier than activation.")
+        if not math.isfinite(now) or now < 0.0:
+            raise ValueError("Service time must be finite and non-negative.")
         if self.status is not TaskStatus.PENDING:
             raise ValueError(f"Task {self.task_id} is not pending.")
         self.status = TaskStatus.SERVED

@@ -1,0 +1,73 @@
+# Public live-evaluation configuration.
+# Keep scoring and simulation semantics synchronized with official_eval.yaml.
+# This file intentionally uses a shorter wall-clock timeout for polling.
+simulation:
+  map_size_x: 240.0
+  map_size_y: 180.0
+  physics_dt: 0.05
+  agent_decision_interval: 0.1
+  max_episode_time: 120.0
+  lidar:
+    num_rays: 32
+    max_range: 30.0
+    noise_std: 0.0
+  drone:
+    max_speed: 12.0
+    max_acceleration: 4.0
+    max_turn_rate: 1.5707963267948966
+    max_vertical_speed: 3.0
+    min_altitude: 0.0
+    max_altitude: 25.0
+    radius: 0.5
+    battery_base_drain: 0.0031
+    battery_speed_drain: 0.008
+    battery_climb_drain: 0.01
+    battery_damage_penalty: 1.5
+    body_damage_ratio: 0.5
+    rear_acceleration_penalty_max: 0.6
+    side_drift_scale: 2.0
+    min_acceleration_factor: 0.1
+    critical_body_damage: 1.0
+    critical_average_damage: 0.85
+
+mission:
+  priority_min: 1
+  priority_max: 5
+  mandatory_task_count: 2
+  initial_tension_range: [0.0, 0.0]
+  escalation_rate_range: [0.0, 0.0]
+  max_tension: 100.0
+
+reward:
+  service_reward_per_priority: 1.0
+  time_cost_per_second: 0.0
+  energy_cost_per_battery_unit: 0.0
+  waiting_cost_weight: 0.0
+  collision_penalty: 0.0
+  failure_penalty: 0.0
+  abort_penalty: 0.0
+
+scoring:
+  weights: [0.40, 0.30, 0.20, 0.10, 0.0]
+  fail_gap: 0.25
+
+evaluation:
+  abort_is_infeasible: false
+
+sandbox:
+  runtime: docker
+  docker_image: rescue-run-participant:py311-control-v2
+  startup_timeout_seconds: 60.0
+  action_timeout_seconds: 2.0
+  episode_wall_timeout_seconds: 50.0
+  memory_limit_mb: 1024
+  cpu_limit: 1.0
+  process_limit: 64
+  max_message_bytes: 65536
+  max_stderr_bytes: 32768
+  max_submission_mb: 20
+  max_submission_files: 200
+
+harness:
+  action_mode: direct_control
+  execution_failure_score: 2.0

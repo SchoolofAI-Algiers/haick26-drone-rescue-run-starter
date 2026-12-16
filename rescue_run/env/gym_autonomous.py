@@ -2,13 +2,16 @@
 
 Observation  32 LiDAR rays | 10 state values (speeds, altitude error, battery, health,
              4 damage zones) | time left | 6 task slots x 8 (direction and distance in the drone's own
-             frame, priority, mandatory, pending, urgency; pending tasks first, nearest first) | previous action
+             frame, priority, mandatory, pending, urgency; pending tasks nearest first; feature 6 marks the selected target) | previous action
 Action       Box(-1, 1, (2,)) = [speed, turn]; altitude is held at 5 m. 
 Reward       the Environment's own reward (priority-weighted deliveries, time / energy / collision /
              failure costs) + a bonus for mandatory deliveries + a small "getting closer" shaping term (provisional).
 """
 
 from __future__ import annotations
+
+from rescue_run.common.target_selection import UrgencyTargetSelector
+from rescue_run.common.collision_recovery import LidarRecoverySupervisor, record_recovery_events
 
 import math
 from typing import Any
@@ -60,9 +63,15 @@ def _clip(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
     return float(min(max(x, lo), hi))
 
 
-def encode_auto_observation(obs: dict[str, Any], prev_action: Any, cruise_altitude: float = CRUISE_ALTITUDE) -> np.ndarray:
+def encode_auto_observation(
+    obs: dict[str, Any],
+    prev_action: Any,
+    cruise_altitude: float = CRUISE_ALTITUDE,
+    target_id: int | None = None,
+) -> np.ndarray:
     """Environment observation -> flat training vector"""
     drone, mission = obs["drone"], obs["mission"]
+    selected_target_id = mission.get("current_target") if target_id is None else target_id
     lidar = np.clip(np.asarray(obs["sensors"]["lidar"], dtype=np.float64) / LIDAR_MAX_RANGE, 0.0, 1.0)
 
     _, _, z = drone["position"]
@@ -88,7 +97,8 @@ def encode_auto_observation(obs: dict[str, Any], prev_action: Any, cruise_altitu
 
         rows.append((dist, [
             math.cos(bearing), math.sin(bearing), min(dist, DIST_FAR) / DIST_FAR, min(dist, DIST_NEAR) / DIST_NEAR,
-            _clip(t["priority"] / PRIORITY_MAX, 0.0, 1.0), 1.0 if t["mandatory"] else 0.0, 1.0,
+            _clip(t["priority"] / PRIORITY_MAX, 0.0, 1.0), 1.0 if t["mandatory"] else 0.0,
+            1.0 if int(t["id"]) == selected_target_id else 0.0,
             _clip(t["tension"] / TENSION_MAX, 0.0, 1.0),
         ]))
         
@@ -119,6 +129,8 @@ class DroneRescueAutoEnv(gym.Env):
         self._obs: dict[str, Any] | None = None
         self._map: tuple[int, str] | None = None
         self._tracked: int | None = None
+        self._target_selector = UrgencyTargetSelector()
+        self._recovery_supervisor = LidarRecoverySupervisor()
         self._prev_action = np.zeros(self.n_actions)
         self.observation_space = spaces.Box(-1.0, 1.0, (auto_obs_dim(self.n_actions),), np.float32)
         self.action_space = spaces.Box(-1.0, 1.0, (self.n_actions,), np.float32)
@@ -129,15 +141,6 @@ class DroneRescueAutoEnv(gym.Env):
             self._envs[difficulty] = make_control_env(
                 difficulty, reward_config=self._reward_config, hold_altitude=not self.learn_altitude)
         return self._envs[difficulty]
-
-    def _pick_tracked(self, obs: dict[str, Any]) -> int | None:
-        """The pending task used for the 'getting closer' shaping: nearest mandatory one first."""
-        pending = [t for t in obs["mission"]["deliveries"] if t["status"] == "pending"]
-        if self._shape_mandatory_first and any(t["mandatory"] for t in pending):
-            pending = [t for t in pending if t["mandatory"]]
-        if not pending:
-            return None
-        return int(min(pending, key=lambda t: math.hypot(*t["relative_position"]))["id"])
 
     @staticmethod
     def _distance(obs: dict[str, Any], task_id: int | None) -> float | None:
@@ -161,18 +164,33 @@ class DroneRescueAutoEnv(gym.Env):
         self._obs, _ = self._env.reset(seed=map_seed)
         self._map = (map_seed, diff)
         self._prev_action = np.zeros(self.n_actions)
-        self._tracked = self._pick_tracked(self._obs)
-        return encode_auto_observation(self._obs, self._prev_action), {"map_seed": map_seed, "difficulty": diff}
+        self._target_selector.reset()
+        self._recovery_supervisor.reset()
+        self._tracked = self._target_selector.select(self._obs)
+        return encode_auto_observation(
+            self._obs, self._prev_action, target_id=self._tracked
+        ), {"map_seed": map_seed, "difficulty": diff}
 
     def step(self, action):
         if self._env is None or self._obs is None:
             raise RuntimeError("Call reset() before step().")
-        a = np.clip(np.asarray(action, dtype=np.float32).reshape(-1), -1.0, 1.0)[: self.n_actions]
+        policy_action = np.clip(
+            np.asarray(action, dtype=np.float32).reshape(-1), -1.0, 1.0
+        )[: self.n_actions]
+        target_id = self._target_selector.select(self._obs)
         mandatory_ids = {t["id"] for t in self._obs["mission"]["deliveries"] if t["mandatory"]}
-        distance_before = self._distance(self._obs, self._tracked)
-        tracked_before = self._tracked
+        distance_before = self._distance(self._obs, target_id)
+        tracked_before = target_id
 
-        obs, reward, terminated, truncated, info = self._env.step({"type": "control", "command": a.tolist()})
+        control_action = {
+            "type": "control", "task_id": target_id, "command": policy_action.tolist()
+        }
+        control_action = self._recovery_supervisor.apply(self._obs, control_action)
+        executed_action = np.asarray(
+            control_action["command"], dtype=np.float32
+        ).reshape(-1)[: self.n_actions]
+        record_recovery_events(self._env, self._recovery_supervisor.drain_events())
+        obs, reward, terminated, truncated, info = self._env.step(control_action)
 
         newly = set(info.get("newly_served_task_ids", ()))
         total = float(reward) + self._w["mandatory_bonus"] * len(newly & mandatory_ids)
@@ -181,11 +199,11 @@ class DroneRescueAutoEnv(gym.Env):
             if distance_after is not None:
                 total += self._w["progress"] * (distance_before - distance_after)
 
-        self._obs, self._prev_action = obs, a.astype(np.float64)
-        self._tracked = self._pick_tracked(obs)
+        self._obs, self._prev_action = obs, executed_action.astype(np.float64)
+        self._tracked = self._target_selector.select(obs)
         out = {
             "map_seed": self._map[0], "difficulty": self._map[1], "status": info.get("status"),
             "served_task_count": info.get("served_task_count"),
             "mandatory_complete": info.get("mandatory_complete"), "elapsed_time": info.get("elapsed_time"),
         }
-        return encode_auto_observation(obs, self._prev_action), float(total), bool(terminated), bool(truncated), out
+        return encode_auto_observation(obs, self._prev_action, target_id=self._tracked), float(total), bool(terminated), bool(truncated), out

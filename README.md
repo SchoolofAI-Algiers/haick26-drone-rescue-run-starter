@@ -1,90 +1,83 @@
-# HAICK26 - Drone Rescue Run Challenge (Starter Kit)
+# HAICK26 - Drone Rescue Run (Starter Kit)
 
-Official competitor starter repository for the **HAICK26 Drone Rescue Run** autonomous navigation and task-allocation challenge.
+Autonomous drone task-allocation and navigation challenge. Your agent receives local telemetry, 32-ray LiDAR distances, and active delivery task metadata, and outputs low-level flight commands (`[speed, turn, climb]`) to serve all delivery tasks safely and quickly.
 
-## 1. Local Setup
+---
 
-Requires **Python 3.10+**.
-
-```bash
-git clone https://github.com/SchoolofAI-Algiers/haick26-drone-rescue-run-starter.git
-cd haick26-drone-rescue-run-starter
-
-python -m venv .venv
-source .venv/bin/activate       
-
-pip install --upgrade pip
-pip install -e .
-```
-
-## 2. Running Local Evaluation
-
-Edit `agent.py` to implement your policy, then evaluate it against the sample validation scenarios in `sample_seeds.json`:
-
-```bash
-python evaluate_local.py
-```
-
-You can also pass a custom seed file if you generate additional local test scenarios:
-
-```bash
-python evaluate_local.py --seeds-file sample_seeds.json
-```
-
-## 3. Agent Interface & Action Space
-
-Your submission must define an `Agent` class inside `agent.py` at the root of your submission with the following methods:
-
-* `__init__(self) -> None`: initialize your policy and load any optional local weights.
-* `reset(self) -> None`: called once at the start of every episode.
-* `act(self, observation: dict) -> dict`: called at each decision step (`0.5 s` simulation interval).
-
-### Valid Actions
-* `{"type": "select", "task_id": int}` — select or maintain a pending delivery task as the active target for the onboard waypoint controller.
-* `{"type": "hold"}` — hold current position and wait.
-
-## 4. Scoring Rules & Feasibility
-
-Each episode is evaluated independently on trajectory physics, collisions, battery limits, and task completion (**lower score $J$ is better**):
-
-* **Feasible Episode** *(all mandatory tasks served and zero hard physical failures, collisions, or battery depletion)*:
-  $$J = w_c (1 - C_p) + w_t T + w_e E + w_d D + w_u U \in [0, 1]$$
-  where $(w_c, w_t, w_e, w_d, w_u) = (0.40, 0.30, 0.20, 0.10, 0.00)$ weight:
-  * $C_p$: priority-weighted task coverage
-  * $T$: normalized mean response time of mandatory tasks
-  * $E$: normalized battery consumption
-  * $D$: normalized 3D path length
-  * $U$: accumulated urgency cost
-
-* **Infeasible Episode** *(missed mandatory task, collision/destruction, or battery depletion)*:
-  $$J = 1 + \text{fail\_gap} + (1 - \text{fail\_gap})(1 - \text{mandatory\_progress}) \in [1.25, 2.00]$$
-  Every infeasible run scores strictly worse than any feasible run, ranked by the priority-weighted share of mandatory tasks completed ($\text{mandatory\_progress} \in [0, 1]$).
-
-* **Final Leaderboard Ranking**: Computed as the mean of $J$ across all hidden evaluation seeds (with feasibility rate reported alongside).
-
-## 5. Submission Format
-
-Package your solution as a `.zip` archive with **`agent.py` at the root level of the archive** (do **not** wrap your files inside a nested subfolder):
+## Repository Structure
 
 ```text
-submission.zip
-├── agent.py              # Required: must define class Agent
-├── model_weights.pt      # Optional: trained model checkpoints
-└── utils/                # Optional: helper modules imported by agent.py
+├── agent.py                 # Your autonomous agent implementation (edit this file)
+├── evaluate_local.py        # Local evaluation harness across sample validation seeds
+├── config/
+│   ├── public_eval.yaml     # Simulation physics, mission rules, and scoring weights
+│   ├── sample_seeds.json    # Disjoint local validation seeds (easy / medium / hard)
+│   └── splits.yaml          # Deterministic train (1000/2000/3000) & val (9000/9100/9200) seed ranges
+└── rescue_run/              # Simulation environment, dynamics, sensors, and evaluator
 ```
 
-When loading model checkpoints or auxiliary files inside `agent.py`, always resolve paths relative to `agent.py`:
+---
 
-```python
-from pathlib import Path
+## Quickstart
 
-WEIGHTS_PATH = Path(__file__).resolve().parent / "model_weights.pt"
+### 1. Run the Starter Agent Locally
+Evaluate the baseline policy in `agent.py` against the sample validation scenarios in `config/sample_seeds.json`:
+
+```bash
+python3 evaluate_local.py
 ```
 
-## 6. Evaluation Sandbox Limits
+Useful options:
+```bash
+python3 evaluate_local.py --seeds-file config/sample_seeds.json
+python3 evaluate_local.py --difficulty easy --max-seeds 5
+python3 evaluate_local.py --safe
+```
 
-During official grading, your `.zip` archive is executed inside an isolated evaluation container with strict security and runtime constraints:
+---
 
-* **No Network Access**: Runs inside a `--network=none` Linux container. Do not attempt to download pretrained weights, packages, or external assets at runtime.
-* **Read-Only Simulator (`rescue_run/`)**: The grading harness uses its own authoritative copy of `rescue_run/`. Including a modified `rescue_run/` directory in your `.zip` or attempting to monkey-patch simulator internals is prohibited and will fail validation.
-* **Strict Wall-Clock Timeouts**: Both individual episodes and total evaluation runs are enforced with strict wall-clock timeouts. Keep `Agent.act()` inference lightweight and deterministic.
+## Action Contract (`direct_control`)
+
+At each decision interval (`0.1s` simulation time), `Agent.act(observation)` must return a dictionary matching one of the following forms:
+
+* **Flight & Task Control:**
+  ```python
+  {
+      "type": "control",
+      "task_id": int | None,               # Currently pursued pending task ID (or None)
+      "command": [speed, turn, climb],     # 3 floats clipped to [-1.0, 1.0]
+  }
+  ```
+  * `speed` ∈ [-1, 1]: normalized forward thrust/velocity command.
+  * `turn` ∈ [-1, 1]: normalized yaw-rate command (`+1` counter-clockwise / left, `-1` clockwise / right).
+  * `climb` ∈ [-1, 1]: normalized vertical velocity command (`+1` ascend, `-1` descend).
+
+* **Abort Mission:**
+  ```python
+  {"type": "abort"}
+  ```
+
+---
+
+## Rules & Scoring
+
+* **Completion Criteria:** An episode finishes with `SUCCESS` as soon as all delivery tasks are served. There is **no return-to-base or landing requirement**.
+* **Failure Modes:** Colliding until critical drone damage is reached (`DRONE_DESTROYED`), leaving the map bounds (`OUT_OF_BOUNDS`), exhausting the battery (`BATTERY_DEPLETED`), or exceeding the `120.0s` horizon (`TIME_LIMIT`).
+* **Objective:** Lower composite score **$J$** is better (see `config/public_eval.yaml` for exact simulation parameters and scoring weights).
+
+---
+
+## Training & Benchmarking Splits
+
+Use the seed ranges defined in `config/splits.yaml` when developing and tuning your planner so you do not overfit to the sample validation seeds:
+
+* **`train`:** `1000–1024` (easy), `2000–2024` (medium), `3000–3024` (hard)
+* **`val`:** `9000–9009` (easy), `9100–9109` (medium), `9200–9209` (hard)
+
+---
+
+## Submission Guidelines
+
+1. Keep your entry point class named `Agent` inside `agent.py` with `reset(self)` and `act(self, observation)` methods.
+2. Ensure `act()` executes well within the per-step timeout (`2.0s` hard limit; aim for `< 50 ms`).
+3. Do not hardcode seed IDs or rely on external network access during evaluation.

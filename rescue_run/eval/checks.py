@@ -552,9 +552,8 @@ def sweep_episode_trajectory(record: EpisodeRecord) -> SweepResult:
             )
             if d_frac is None:
                 continue
-            event_time = s0.time + d_frac * dt
-            if event_time < task.activation_time - EVENT_TIME_TOLERANCE:
-                continue
+            # Tasks are available from mission start. activation_time only
+            # controls tension escalation and must not gate delivery eligibility.
             if d_frac > horizon_fraction + EVENT_TIME_TOLERANCE:
                 continue
             delivery_candidates.append((d_frac, task_id))

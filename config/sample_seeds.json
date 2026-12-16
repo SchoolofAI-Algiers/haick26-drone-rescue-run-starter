@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "purpose": "public sample-validation seeds; disjoint from train, official validation, and public live seeds",
+  "seed_sets": {
+    "easy": [4000, 4001, 4002, 4003, 4004, 4005, 4006, 4007, 4008],
+    "medium": [5000, 5001, 5002, 5003, 5004, 5005, 5006, 5007, 5008],
+    "hard": [6000, 6001, 6002, 6003, 6004, 6005, 6006]
+  }
+}
