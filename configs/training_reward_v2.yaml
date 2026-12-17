@@ -1,0 +1,18 @@
+# Training-only normalized objective for rescue_run.env.gym_training_v2.
+# These values are intentionally separate from configs/public_eval.yaml's
+# official `scoring` block. Changing this file does not change leaderboard J.
+weights:
+  coverage: 0.40
+  response_time: 0.25
+  energy: 0.15
+  distance: 0.10
+  accumulated_urgency: 0.10
+
+# Infeasible episode score:
+#   1 + fail_gap + (1 - fail_gap) * (1 - mandatory_progress)
+# This keeps every failure strictly worse than any feasible normalized score.
+fail_gap: 0.25
+
+# Global multiplier for the complete training reward. Use 1.0 unless
+# diagnostics indicate a need to rescale all five dimensions together.
+reward_scale: 1.0

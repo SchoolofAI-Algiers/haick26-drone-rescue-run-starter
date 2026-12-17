@@ -36,7 +36,7 @@ DEFAULT_V_MAX: float = float(_DEFAULT_SIM.drone.max_speed)    # m/s, top speed
 
 # THE one place to change the weights after calibration. Order: (coverage, time, energy, distance, urgency). 
 # They must be >= 0 and sum to 1.
-DEFAULT_WEIGHTS = (0.40, 0.30, 0.20, 0.10, 0.0)
+DEFAULT_WEIGHTS = (0.40, 0.25, 0.15, 0.10, 0.10)
 
 # Names of the five cost terms, in the same order as the weights.
 TERMS = ("coverage", "time", "energy", "distance", "urgency")

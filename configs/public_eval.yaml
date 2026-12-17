@@ -34,8 +34,9 @@ mission:
   priority_min: 1
   priority_max: 5
   mandatory_task_count: 2
-  initial_tension_range: [0.0, 0.0]
-  escalation_rate_range: [0.0, 0.0]
+  initial_tension_range: [0.0, 10.0]
+  escalation_rate_range: [0.5, 1.5]
+  activation_time_range: [5.0, 20.0]
   max_tension: 100.0
 
 reward:

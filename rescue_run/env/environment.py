@@ -163,12 +163,7 @@ class Environment:
         initial_heading: float = 0.0,
         cruise_altitude: float | None = None,
         reward_config: RewardConfig | None = None,
-        action_mode: str = "mission",
     ) -> None:
-        if action_mode not in {"mission", "direct_control"}:
-            raise ValueError("action_mode must be 'mission' or 'direct_control'.")
-        self.action_mode = action_mode
-        self._direct_control_command: np.ndarray | None = None
         self.config = config if config is not None else SimulationConfig()
         if not isinstance(self.config, SimulationConfig):
             raise TypeError("config must be a SimulationConfig instance.")
@@ -785,45 +780,47 @@ class Environment:
         }
         episode.trajectory.append(sample)
 
-    def _parse_action(
-        self, action: Mapping[str, Any]
-    ) -> tuple[str, int | None, np.ndarray | None]:
+    def _parse_action(self, action: Mapping[str, Any]) -> tuple[str, int | None]:
+        """Validate the mission-level action contract.
+
+        Supported forms are ``{"type": "select", "task_id": i}``,
+        ``{"type": "hold"}``, and ``{"type": "abort"}``. RETURN is
+        deliberately unsupported because the challenge rules specify no
+        return-to-base obligation.
+        """
         if not isinstance(action, Mapping):
-            raise TypeError("Action must be a mapping.")
+            raise TypeError("Mission action must be a mapping.")
         if "type" not in action:
-            raise ValueError("Action requires a 'type' field.")
+            raise ValueError("Mission action requires a 'type' field.")
         raw_type = action["type"]
         if not isinstance(raw_type, str):
-            raise TypeError("Action type must be a string.")
+            raise TypeError("Mission action type must be a string.")
         action_type = raw_type.strip().lower()
 
-        if self.action_mode == "direct_control":
-            if action_type == "abort":
-                if set(action) != {"type"}:
-                    raise ValueError("ABORT accepts only the 'type' field.")
-                return "abort", None, None
-            if action_type != "control":
-                raise ValueError("direct_control mode requires action type 'control' (or 'abort').")
-            if set(action) != {"type", "task_id", "command"}:
-                raise ValueError("CONTROL requires 'type', 'task_id', and 'command'.")
+        if action_type == "select":
+            if set(action) != {"type", "task_id"}:
+                raise ValueError("SELECT requires exactly 'type' and 'task_id'.")
             task_id = action["task_id"]
-            if task_id is not None:
-                if isinstance(task_id, bool) or not isinstance(task_id, Integral):
-                    raise TypeError("CONTROL task_id must be an integer or None.")
-                task_id = int(task_id)
-                episode = self._episode_state()
-                if task_id not in episode.tasks:
-                    raise ValueError(f"No delivery task with id {task_id} exists.")
-                if episode.tasks[task_id].status is not TaskStatus.PENDING:
-                    task_id = None
-            command = action["command"]
-            if isinstance(command, (str, bytes)) or len(command) != 3:
-                raise ValueError("CONTROL 'command' must contain 3 values: [speed, turn, climb].")
-            values = [float(v) for v in command]
-            if not all(math.isfinite(v) for v in values):
-                raise ValueError("CONTROL 'command' values must be finite.")
-            clipped = np.clip(np.asarray(values, dtype=np.float32), -1.0, 1.0)
-            return "control", task_id, clipped
+            if isinstance(task_id, bool) or not isinstance(task_id, Integral):
+                raise TypeError("SELECT task_id must be an integer.")
+            task_id = int(task_id)
+            episode = self._episode_state()
+            if task_id not in episode.tasks:
+                raise ValueError(f"No delivery task with id {task_id} exists.")
+            task = episode.tasks[task_id]
+            if task.status is not TaskStatus.PENDING:
+                raise ValueError(f"Task {task_id} is not pending and cannot be selected.")
+            return "select", task_id
+
+        if action_type in {"hold", "abort"}:
+            if set(action) != {"type"}:
+                raise ValueError(f"{action_type.upper()} accepts only the 'type' field.")
+            return action_type, None
+
+        if action_type in {"return", "return_to_base"}:
+            raise ValueError("RETURN is not part of the HAICK26 mission rules; there is no return-to-base task.")
+
+        raise ValueError("Unsupported mission action. Use SELECT, HOLD or ABORT.")
 
     def _record_event(self, event_type: str, **details: Any) -> None:
         episode = self._episode_state()
@@ -896,8 +893,6 @@ class Environment:
         control mode it applies the participant command; otherwise it navigates
         toward the participant-selected task.
         """
-        if self.action_mode == "direct_control" and self._direct_control_command is not None:
-            return self._direct_control_command.copy()
         episode = self._episode_state()
         state = episode.drone
         target_id = episode.current_target_id
@@ -1198,7 +1193,7 @@ class Environment:
         if episode.terminated or episode.truncated:
             raise RuntimeError("Episode has ended; call reset() before step().")
 
-        action_type, task_id, control_cmd = self._parse_action(action)
+        action_type, task_id = self._parse_action(action)
         decision_record = {
             "decision_index": len(episode.decision_history),
             "time": float(episode.elapsed_time),
@@ -1212,14 +1207,8 @@ class Environment:
             self._finish_episode("ABORTED", terminated=True)
             reward = -self.reward_config.abort_penalty
             return self.observe(), float(reward), episode.terminated, episode.truncated, self._build_step_info([])
-        
-        if action_type == "control":
-            self._direct_control_command = control_cmd
-            if episode.current_target_id != task_id:
-                episode.current_target_id = task_id
-                if task_id is not None:
-                    self._record_event("TARGET_SELECTED", task_id=task_id)
-        elif action_type == "select":
+
+        if action_type == "select":
             if episode.current_target_id != task_id:
                 episode.current_target_id = task_id
                 self._record_event("TARGET_SELECTED", task_id=task_id)
