@@ -2,6 +2,7 @@
 
 Autonomous drone task-allocation and navigation challenge. Your agent receives local telemetry, 32-ray LiDAR distances, and active delivery task metadata, and outputs low-level flight commands (`[speed, turn, climb]`) to serve all delivery tasks safely and quickly.
 
+![demo](drone_demo.gif)
 ---
 
 ## Repository Structure
